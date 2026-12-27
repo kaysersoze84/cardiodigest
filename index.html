@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>CardioDigest</title>
+<meta name="robots" content="noindex, nofollow, noarchive">
+<meta name="theme-color" content="#7f0f33">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="CardioDigest">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icona-192.png">
+<link rel="apple-touch-icon" href="icona-180.png">
+<style>
+:root { color-scheme: light dark; --bg:#f4f4f6; --card:#fff; --fg:#1c1c1e; --muted:#6c6c70; --line:#e0e0e4; --accent:#b0173c; }
+@media (prefers-color-scheme: dark) { :root { --bg:#000; --card:#1c1c1e; --fg:#f2f2f7; --muted:#9a9aa0; --line:#2c2c2e; --accent:#ff5a7a; } }
+* { box-sizing: border-box; }
+body { margin:0; font:16px/1.45 -apple-system, system-ui, sans-serif; background:var(--bg); color:var(--fg);
+  padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+header { position:sticky; top:0; z-index:2; background:var(--bg); padding:10px 14px 8px; border-bottom:1px solid var(--line); }
+h1 { margin:0 0 8px; font-size:20px; }
+.bar { display:flex; gap:8px; flex-wrap:wrap; }
+select, input[type=search] { font:inherit; padding:8px 10px; border-radius:10px; border:1px solid var(--line); background:var(--card); color:var(--fg); min-width:0; }
+select { flex:1 1 180px; } input[type=search] { flex:2 1 200px; }
+main { max-width:820px; margin:0 auto; padding:12px 14px 40px; }
+.note { color:var(--muted); font-size:14px; margin:0 0 12px; }
+.card { background:var(--card); border-radius:14px; padding:14px; margin-bottom:12px; }
+.top { display:flex; gap:10px; align-items:flex-start; }
+.score { flex:none; min-width:34px; text-align:center; color:#fff; font-weight:600; font-size:14px; border-radius:99px; padding:2px 8px; background:#8e8e93; font-variant-numeric:tabular-nums; }
+.score.mid { background:#0a7aff; } .score.hi { background:#1f9d4d; }
+.title { font-weight:600; font-size:17px; flex:1; overflow-wrap:anywhere; }
+.star { flex:none; font-size:24px; line-height:1; background:none; border:0; color:var(--muted); padding:0 2px; cursor:pointer; }
+.star.on { color:#f5a623; }
+.meta { color:var(--muted); font-size:14px; margin:6px 0; }
+.card p { margin:8px 0; }
+.links a { color:var(--accent); margin-right:16px; text-decoration:none; font-size:15px; }
+.empty { text-align:center; color:var(--muted); margin-top:60px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>CardioDigest</h1>
+  <div class="bar">
+    <select id="sel" aria-label="Digest"></select>
+    <select id="area" aria-label="Area"></select>
+    <input id="q" type="search" placeholder="Cerca in tutto l'archivio" aria-label="Cerca">
+  </div>
+</header>
+<main><p class="note" id="stamp"></p><p class="note" id="note"></p><div id="list"></div></main>
+<script src="dati.js"></script>
+<script>
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+const D = (window.CARDIO || {}).digests || [];
+const AREAS = ['CTO e PCI complessa', 'Imaging e fisiologia', 'SCA e terapia', 'Strutturale', 'Altre aree'];
+const $ = id => document.getElementById(id);
+const fmt = iso => new Date(iso).toLocaleDateString('it-IT', { day: 'numeric', month: 'long', year: 'numeric' });
+const loadSaved = () => { try { return new Set(JSON.parse(localStorage.getItem('cd-saved') || '[]')); } catch (e) { return new Set(); } };
+let saved = loadSaved();
+const persist = () => { try { localStorage.setItem('cd-saved', JSON.stringify([...saved])); } catch (e) {} };
+
+function opt(parent, value, text) { const o = document.createElement('option'); o.value = value; o.textContent = text; parent.append(o); }
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+
+function fillSelectors() {
+  const sel = $('sel');
+  opt(sel, 'saved', '★ Articoli salvati');
+  const weekly = D.filter(d => !d.range), ranges = D.filter(d => d.range);
+  const g1 = document.createElement('optgroup'); g1.label = 'Digest settimanali';
+  weekly.forEach(d => opt(g1, d.id, `${fmt(d.date)} (${d.entries.length})`)); sel.append(g1);
+  if (ranges.length) { const g2 = document.createElement('optgroup'); g2.label = 'Ricerche per periodo';
+    ranges.forEach(d => opt(g2, d.id, `${d.label} (${d.entries.length})`)); sel.append(g2); }
+  if (weekly.length) sel.value = weekly[0].id;
+  opt($('area'), 'Tutte', 'Tutte le aree'); AREAS.forEach(a => opt($('area'), a, a));
+}
+
+function card(e) {
+  const c = el('div', 'card'), top = el('div', 'top');
+  top.append(el('span', 'score ' + (e.score >= 75 ? 'hi' : e.score >= 55 ? 'mid' : ''), e.score), el('div', 'title', e.title));
+  const star = el('button', 'star' + (saved.has(e.pmid) ? ' on' : ''), saved.has(e.pmid) ? '★' : '☆');
+  star.setAttribute('aria-label', 'Salva');
+  star.onclick = () => { saved.has(e.pmid) ? saved.delete(e.pmid) : saved.add(e.pmid); persist(); render(); };
+  top.append(star); c.append(top);
+  const meta = [e.journal, e.quartile, e.area, e.studyType];
+  if (e.sampleSize != null) meta.push('n = ' + e.sampleSize.toLocaleString('it-IT'));
+  if (e.endpointType) meta.push('endpoint ' + e.endpointType);
+  if (e.inclusion) meta.push(e.inclusion);
+  c.append(el('div', 'meta', meta.filter(Boolean).join(' · ')), el('p', null, e.summary));
+  const impact = el('p'); impact.append(el('b', null, 'Impatto clinico: '), document.createTextNode(e.clinicalImpact || '')); c.append(impact);
+  const links = el('div', 'links');
+  const a1 = el('a', null, 'PubMed'); a1.href = 'https://pubmed.ncbi.nlm.nih.gov/' + encodeURIComponent(e.pmid) + '/'; links.append(a1);
+  if (e.doi) { const a2 = el('a', null, 'DOI'); a2.href = 'https://doi.org/' + e.doi; links.append(a2); }
+  for (const a of links.children) { a.target = '_blank'; a.rel = 'noopener noreferrer'; }
+  c.append(links); return c;
+}
+
+function render() {
+  const q = $('q').value.trim().toLowerCase(), area = $('area').value, id = $('sel').value;
+  const everything = () => { const seen = new Set(); return D.flatMap(d => d.entries).filter(e => !seen.has(e.pmid) && seen.add(e.pmid)); };
+  let entries, note = '';
+  if (q) entries = everything().filter(e => [e.title, e.journal, e.summary, e.clinicalImpact].some(t => (t || '').toLowerCase().includes(q)));
+  else if (id === 'saved') entries = everything().filter(e => saved.has(e.pmid));
+  else { const d = D.find(x => x.id === id); entries = d ? d.entries : [];
+    if (d) note = `${d.found} articoli su PubMed, ${d.assessed} valutati, ${d.entries.length} nel digest. Riassunti basati su titolo e abstract: verificare sulla fonte.`; }
+  if (area !== 'Tutte') entries = entries.filter(e => e.area === area);
+  $('note').textContent = note;
+  const list = $('list'); list.replaceChildren(...entries.map(card));
+  if (!entries.length) list.append(el('p', 'empty', q ? 'Nessun risultato.' : id === 'saved' ? 'Nessun articolo salvato: usa la stella.' : 'Nessun articolo.'));
+}
+
+if ((window.CARDIO || {}).generated) $('stamp').textContent = 'Dati aggiornati il ' + fmt(window.CARDIO.generated) + '. Si leggono anche senza il Mac acceso; i digest nuovi compaiono dopo ogni aggiornamento.';
+fillSelectors(); render();
+$('sel').onchange = () => { $('q').value = ''; render(); }; $('area').onchange = render; $('q').oninput = render;
+</script>
+</body>
+</html>

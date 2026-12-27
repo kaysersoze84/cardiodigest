@@ -1,0 +1,22 @@
+{
+ "name": "CardioDigest",
+ "short_name": "CardioDigest",
+ "lang": "it",
+ "start_url": "./",
+ "scope": "./",
+ "display": "standalone",
+ "background_color": "#7f0f33",
+ "theme_color": "#7f0f33",
+ "icons": [
+  {
+   "src": "icona-192.png",
+   "sizes": "192x192",
+   "type": "image/png"
+  },
+  {
+   "src": "icona-512.png",
+   "sizes": "512x512",
+   "type": "image/png"
+  }
+ ]
+}
