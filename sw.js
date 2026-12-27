@@ -1,5 +1,5 @@
 /* Rete prima, copia nel dispositivo se manca la rete: i digest nuovi compaiono subito e restano leggibili senza connessione. */
-const C = 'cardiodigest-0f8360bdb2b6', FILES = ['./', 'index.html', 'dati.js', 'manifest.webmanifest', 'icona-180.png', 'icona-192.png', 'icona-512.png'];
+const C = 'cardiodigest-005a53b8e06b', FILES = ['./', 'index.html', 'dati.js', 'manifest.webmanifest', 'icona-180.png', 'icona-192.png', 'icona-512.png'];
 self.addEventListener('install', e => { self.skipWaiting(); e.waitUntil(caches.open(C).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'no-cache' }))))); });
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(l => Promise.all(l.filter(k => k.startsWith('cardiodigest-') && k !== C).map(k => caches.delete(k)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {

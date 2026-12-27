@@ -35,6 +35,10 @@ main { max-width:820px; margin:0 auto; padding:12px 14px 40px; }
 .meta { color:var(--muted); font-size:14px; margin:6px 0; }
 .card p { margin:8px 0; }
 .links a { color:var(--accent); margin-right:16px; text-decoration:none; font-size:15px; }
+.sync { margin:28px 0 0; color:var(--muted); font-size:14px; }
+.sync summary { cursor:pointer; padding:8px 0; }
+.sync input, .sync button { font:inherit; font-size:16px; padding:8px 12px; border-radius:10px; border:1px solid var(--line); background:var(--card); color:var(--fg); }
+.sync input { width:100%; margin:4px 0 8px; } .sync button { color:var(--accent); margin-right:8px; }
 .empty { text-align:center; color:var(--muted); margin-top:60px; }
 </style>
 </head>
@@ -47,7 +51,13 @@ main { max-width:820px; margin:0 auto; padding:12px 14px 40px; }
     <input id="q" type="search" placeholder="Cerca in tutto l'archivio" aria-label="Cerca">
   </div>
 </header>
-<main><p class="note" id="stamp"></p><p class="note" id="note"></p><div id="list"></div></main>
+<main><p class="note" id="stamp"></p><p class="note" id="note"></p><div id="list"></div>
+<details class="sync" id="sync"><summary id="syncState">Salvati solo su questo dispositivo: collega gli altri</summary>
+  <form id="link"><p>Inserisci il token GitHub dell'archivio privato <b>cardiodigest-salvati</b>. Resta su questo dispositivo.</p>
+    <input id="token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…" aria-label="Token GitHub">
+    <button type="submit">Collega</button></form>
+  <div id="linked" hidden><button type="button" id="now">Sincronizza ora</button><button type="button" id="unlink">Scollega</button></div>
+</details></main>
 <script src="dati.js"></script>
 <script>
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
@@ -55,9 +65,82 @@ const D = (window.CARDIO || {}).digests || [];
 const AREAS = ['CTO e PCI complessa', 'Imaging e fisiologia', 'SCA e terapia', 'Strutturale', 'Altre aree'];
 const $ = id => document.getElementById(id);
 const fmt = iso => new Date(iso).toLocaleDateString('it-IT', { day: 'numeric', month: 'long', year: 'numeric' });
-const loadSaved = () => { try { return new Set(JSON.parse(localStorage.getItem('cd-saved') || '[]')); } catch (e) { return new Set(); } };
-let saved = loadSaved();
-const persist = () => { try { localStorage.setItem('cd-saved', JSON.stringify([...saved])); } catch (e) {} };
+const store = { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set: (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) {} } };
+const parse = (text, fallback) => { try { return JSON.parse(text) || fallback; } catch (e) { return fallback; } };
+
+/* Stelle: { pmid: { on, t, e } }. Tra dispositivi vale la modifica più recente; quelle tolte restano segnate,
+   altrimenti un altro dispositivo le rimetterebbe. Stesse regole nell'app per Mac (SavedSync.swift). */
+const ENTRIES = new Map(); D.forEach(d => d.entries.forEach(e => { if (!ENTRIES.has(e.pmid)) ENTRIES.set(e.pmid, e); }));
+let marks = parse(store.get('cd-marks'), {});
+parse(store.get('cd-saved'), []).forEach(id => { if (!marks[id]) marks[id] = { on: true, t: 1, e: ENTRIES.get(id) }; });
+const isSaved = id => !!(marks[id] && marks[id].on);
+const persist = () => { store.set('cd-marks', JSON.stringify(marks)); store.set('cd-saved', null); };
+function toggle(e) {
+  const on = !isSaved(e.pmid);
+  marks[e.pmid] = { on, t: Math.max(Date.now(), ((marks[e.pmid] || {}).t || 0) + 1), ...(on ? { e } : {}) };
+  persist(); render(); syncSoon(1500);
+}
+function merge(remote, local) {
+  const out = { ...remote };
+  for (const [id, l] of Object.entries(local)) {
+    const r = remote[id]; if (!r) { out[id] = l; continue; }
+    const w = l.t > r.t || (l.t === r.t && l.on && !r.on) ? l : r, e = r.e || l.e;
+    out[id] = { on: w.on, t: w.t, ...(w.on && e ? { e } : {}) };
+  }
+  return out;
+}
+const same = (a, b) => { const k = Object.keys(a); return k.length === Object.keys(b).length &&
+  k.every(i => b[i] && a[i].on === b[i].on && a[i].t === b[i].t && !a[i].e === !b[i].e); };
+
+const SYNC_URL = 'https://api.github.com/repos/kaysersoze84/cardiodigest-salvati/contents/salvati.json';
+const b64 = text => { let s = ''; new TextEncoder().encode(text).forEach(b => s += String.fromCharCode(b)); return btoa(s); };
+const unb64 = text => new TextDecoder().decode(Uint8Array.from(atob(text.replace(/\s/g, '')), c => c.charCodeAt(0)));
+const fail = text => Object.assign(new Error(text), { known: true });
+async function github(method, body) {
+  const r = await fetch(SYNC_URL, { method, cache: 'no-store', body: body && JSON.stringify(body),
+    headers: { Authorization: 'Bearer ' + store.get('cd-token'), Accept: 'application/vnd.github+json', ...(body ? { 'Content-Type': 'application/json' } : {}) } });
+  if (r.status === 401) throw fail('token non valido o scaduto.');
+  if (r.status === 403 || (r.status === 404 && method === 'PUT')) throw fail('archivio non trovato, o token senza permesso di scrittura.');
+  return r;
+}
+async function exchange() {
+  for (let i = 0; i < 4; i++) {
+    if (i) await new Promise(ok => setTimeout(ok, 400 * i));
+    const r = await github('GET'); let remote = {}, sha;
+    if (r.ok) { const f = await r.json(); sha = f.sha;
+      try { remote = JSON.parse(unb64(f.content)).items; } catch (e) { remote = null; }
+      if (!remote || typeof remote !== 'object') throw fail('il file dei salvati su GitHub non è leggibile: non modificato.');
+    } else if (r.status !== 404) throw fail('GitHub ha risposto ' + r.status + '.');
+    const merged = merge(remote, marks);
+    if (same(merged, remote)) return merged;
+    const p = await github('PUT', { message: 'Aggiornamento salvati', content: b64(JSON.stringify({ version: 1, items: merged })), ...(sha ? { sha } : {}) });
+    if (p.ok) return merged;
+    if (p.status !== 409 && p.status !== 422) throw fail('GitHub ha risposto ' + p.status + '.');
+  }
+  throw fail('un altro dispositivo sta aggiornando: riprovo più tardi.');
+}
+let timer, busy = false, again = false;
+const syncSoon = ms => { clearTimeout(timer); timer = setTimeout(sync, ms); };
+async function sync() {
+  if (!store.get('cd-token')) return;
+  if (busy) { again = true; return; }
+  busy = true;
+  try {
+    const result = await exchange();
+    const before = JSON.stringify(marks);
+    marks = merge(result, marks); persist(); // una stella toccata durante l'attesa resta valida
+    if (JSON.stringify(marks) !== before) render();
+    showSync('Salvati sincronizzati alle ' + new Date().toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' }));
+  } catch (e) { showSync('Salvati non sincronizzati: ' + (e.known ? e.message : 'nessuna connessione.')); }
+  busy = false;
+  if (again) { again = false; syncSoon(300); }
+}
+function showSync(text) {
+  const on = !!store.get('cd-token');
+  $('syncState').textContent = on ? text : 'Salvati solo su questo dispositivo: collega gli altri';
+  $('link').hidden = on; $('linked').hidden = !on;
+}
 
 function opt(parent, value, text) { const o = document.createElement('option'); o.value = value; o.textContent = text; parent.append(o); }
 function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
@@ -77,9 +160,9 @@ function fillSelectors() {
 function card(e) {
   const c = el('div', 'card'), top = el('div', 'top');
   top.append(el('span', 'score ' + (e.score >= 75 ? 'hi' : e.score >= 55 ? 'mid' : ''), e.score), el('div', 'title', e.title));
-  const star = el('button', 'star' + (saved.has(e.pmid) ? ' on' : ''), saved.has(e.pmid) ? '★' : '☆');
+  const star = el('button', 'star' + (isSaved(e.pmid) ? ' on' : ''), isSaved(e.pmid) ? '★' : '☆');
   star.setAttribute('aria-label', 'Salva');
-  star.onclick = () => { saved.has(e.pmid) ? saved.delete(e.pmid) : saved.add(e.pmid); persist(); render(); };
+  star.onclick = () => toggle(e);
   top.append(star); c.append(top);
   const meta = [e.journal, e.quartile, e.area, e.studyType];
   if (e.sampleSize != null) meta.push('n = ' + e.sampleSize.toLocaleString('it-IT'));
@@ -96,10 +179,10 @@ function card(e) {
 
 function render() {
   const q = $('q').value.trim().toLowerCase(), area = $('area').value, id = $('sel').value;
-  const everything = () => { const seen = new Set(); return D.flatMap(d => d.entries).filter(e => !seen.has(e.pmid) && seen.add(e.pmid)); };
+  const everything = () => [...ENTRIES.values()];
   let entries, note = '';
   if (q) entries = everything().filter(e => [e.title, e.journal, e.summary, e.clinicalImpact].some(t => (t || '').toLowerCase().includes(q)));
-  else if (id === 'saved') entries = everything().filter(e => saved.has(e.pmid));
+  else if (id === 'saved') entries = Object.keys(marks).filter(isSaved).map(i => ENTRIES.get(i) || marks[i].e).filter(Boolean).sort((a, b) => b.score - a.score);
   else { const d = D.find(x => x.id === id); entries = d ? d.entries : [];
     if (d) note = `${d.found} articoli su PubMed, ${d.assessed} valutati, ${d.entries.length} nel digest. Riassunti basati su titolo e abstract: verificare sulla fonte.`; }
   if (area !== 'Tutte') entries = entries.filter(e => e.area === area);
@@ -111,6 +194,14 @@ function render() {
 if ((window.CARDIO || {}).generated) $('stamp').textContent = 'Dati aggiornati il ' + fmt(window.CARDIO.generated) + '. Si leggono anche senza il Mac acceso; i digest nuovi compaiono dopo ogni aggiornamento.';
 fillSelectors(); render();
 $('sel').onchange = () => { $('q').value = ''; render(); }; $('area').onchange = render; $('q').oninput = render;
+$('link').onsubmit = ev => { ev.preventDefault(); const t = $('token').value.trim(); $('token').value = '';
+  if (!/^(github_pat_|ghp_)[A-Za-z0-9_]+$/.test(t)) { $('syncState').textContent = 'Non sembra un token GitHub: deve iniziare con github_pat_.'; return; }
+  store.set('cd-token', t); showSync('Sincronizzazione…'); sync(); };
+$('now').onclick = () => { showSync('Sincronizzazione…'); sync(); };
+$('unlink').onclick = () => { store.set('cd-token', null); showSync(''); };
+document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
+addEventListener('online', sync);
+showSync('Sincronizzazione…'); sync();
 </script>
 </body>
 </html>
